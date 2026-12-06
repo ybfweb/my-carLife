@@ -46,6 +46,26 @@
 		<string>_tds-carkit._tcp</string>
 		<string>_carplay-ctrl._tcp</string>
 		<string>_EasyConn._tcp</string>
+		<string>_carlife._tcp</string>
+		<string>_services._dns-sd._udp</string>
+	</array>
+	<key>UISupportedExternalAccessoryProtocols</key>
+	<array>
+		<string>com.baidu.carlife</string>
+		<string>com.baidu.CarLife</string>
+		<string>com.baidu.carlife.protocol</string>
+		<string>com.baidu.CarLife.protocol</string>
+		<string>com.baidu.carlife.ea</string>
+		<string>com.baidu.carlife.ios</string>
+		<string>com.baidu.carlife.vehicle</string>
+		<string>com.baidu.carlife.cmd</string>
+		<string>com.baidu.carlife.video</string>
+		<string>com.baidu.carlife.audio</string>
+		<string>com.baidu.carlife.touch</string>
+		<string>com.baidu.carlife.ctrl</string>
+		<string>com.baidu.carlife.data</string>
+		<string>com.baidu.map.carlife</string>
+		<string>com.honda.carlife</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>CarWithin 使用相机读取仪表的配对二维码。</string>

@@ -1,0 +1,67 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "PRODUCT_BUNDLE_IDENTIFIER for unsigned build"
+        required: false
+        default: "com.hanlinzhou.SameDeviceCarPlayPoC"
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          xcode-select -p
+
+      - name: Generate Xcode project
+        env:
+          TDS_BUNDLE_IDENTIFIER: ${{ github.event.inputs.bundle_id || 'com.hanlinzhou.SameDeviceCarPlayPoC' }}
+          TDS_DEVELOPMENT_TEAM: ""
+        run: |
+          python3 Tools/generate_project.py
+
+      - name: Build unsigned arm64 Release app
+        run: |
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -derivedDataPath build/source \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/source/Build/Products/Release-iphoneos/TDSCarKit.app"
+          test -d "$APP_PATH"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" App/Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" App/Info.plist)
+          SHORT_SHA="${GITHUB_SHA::7}"
+          IPA_NAME="CarWithin-${VERSION}-b${BUILD}-${SHORT_SHA}-unsigned.ipa"
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          (cd build/ipa && zip -r -y "../${IPA_NAME}" Payload)
+          echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+          ls -lh "build/${IPA_NAME}"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-unsigned-ipa
+          path: build/*.ipa
+          retention-days: 30

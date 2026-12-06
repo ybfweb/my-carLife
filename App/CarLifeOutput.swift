@@ -33,6 +33,7 @@ final class CarLifeOutput {
     private var queryReplies = 0
     private var discoveryErrorLogged = false
     private var timer: DispatchSourceTimer?
+    private let usbProbe = CarLifeUSBProbe()
 
     var onLog: ((String) -> Void)?
     var onState: ((String) -> Void)?
@@ -49,6 +50,8 @@ final class CarLifeOutput {
             self.targetAddress = targetAddress.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
             self.videoWidth = width; self.videoHeight = height; self.maxFPS = max(1, min(60, fps))
             let run = self.generation
+            self.usbProbe.onLog = { [weak self] in self?.log($0) }
+            self.usbProbe.start(carLifePort: Self.ports[0])
             self.listenForDiscoveryQueries()
             for (index, port) in Self.ports.enumerated() { self.listen(port: port, channel: index + 1, run: run) }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
@@ -107,7 +110,9 @@ final class CarLifeOutput {
             // One head unit at a time.
             connection.cancel(); return
         }
-        log("CarLife TCP channel \(channel) connected from \(peer)")
+        let ifaces = connection.currentPath?.availableInterfaces.map { "\($0.name)(\($0.type))" }.joined(separator: ",") ?? "none"
+        let localEp = connection.currentPath?.localEndpoint.map { "\($0)" } ?? "?"
+        log("CarLife TCP channel \(channel) connected from \(peer) [endpoint=\(connection.endpoint), local=\(localEp), ifaces=\(ifaces)]")
         let link = Link(connection: connection, channel: channel)
         if session == nil || (channel == 1 && session?.ownsChannel(1) == true) {
             // A new control socket always starts a new authenticated lifetime.
@@ -272,10 +277,16 @@ final class CarLifeOutput {
             guard count >= 0 else { return }
             guard let host = inet_ntoa(address.sin_addr) else { continue }
             let peer = String(cString: host)
+            let remotePort = UInt16(bigEndian: address.sin_port)
+            let rawData = Data(bytes.prefix(count))
+            let text = String(decoding: rawData, as: UTF8.self)
             let allowed = targetAddress.map { $0 == peer }
-                ?? Self.localNetworks().contains { $0.hosts.contains(peer) }
+                ?? (peer.hasPrefix("169.254.") || Self.localNetworks().contains { $0.hosts.contains(peer) })
+            if queryReplies < 10 || !allowed || !text.contains("carlifehost") {
+                let preview = text.prefix(120).replacingOccurrences(of: "\n", with: "\\n")
+                log("CarLife UDP 8999 收到来自 \(peer):\(remotePort)（\(count) 字节，allowed=\(allowed)）：\(preview)")
+            }
             guard allowed else { continue }
-            let text = String(decoding: bytes.prefix(count), as: UTF8.self)
             guard text.contains("carlifehost") else { continue }
             // Do not bounce ready responses between two phone-side implementations.
             if let json = try? JSONSerialization.jsonObject(with: Data(bytes.prefix(count))) as? [String: Any],
@@ -325,6 +336,7 @@ final class CarLifeOutput {
 
     private func stopOnQueue() {
         generation = UUID(); running = false
+        usbProbe.stop()
         timer?.cancel(); timer = nil
         listeners.forEach { $0.cancel() }; listeners.removeAll()
         session?.close(reason: CWL("CarPlay 已停止")); session = nil
@@ -632,6 +644,9 @@ private final class Session {
     func receive(_ wire: CarLifeMessage) throws {
         guard active else { return }
         let message = try crypto.transform(wire, encrypt: false)
+        if message.channel == 1 {
+            log?("RX ch=1 id=\(message.id) (0x\(String(message.id, radix: 16))) len=\(message.payload.count)")
+        }
         guard profile != nil || message.id == 98305 else { return }
         func proto() throws -> CarLifeProto { try CarLifeProto(parsing: message.payload) }
         switch message.id {
