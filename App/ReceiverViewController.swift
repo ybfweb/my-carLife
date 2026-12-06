@@ -63,7 +63,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }()
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
-        if outputMode == .carLife || outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
+        if outputMode == .carLife || outputMode == .carLifeUSB || outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
         if selectedSoundOutput == .carWithin && !receivesAudioFromAnotherDevice { return .phone }
         if selectedSoundOutput == .browser && !videoOutputSwitch.isOn { return .phone }
         return selectedSoundOutput
@@ -364,8 +364,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case zeehoAE6 = 51
         case wuyangNWG150 = 52
         case ufr150vvl = 53
+        case carLifeUSB = 54
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .carLifeUSB, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -379,6 +380,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             switch self {
             case .browser: return CWL("浏览器")
             case .carLife: return "CarLife"
+            case .carLifeUSB: return "CarLife (USB)"
             case .airPlay: return "AirPlay"
             case .ninebot43: return CWL("九号 4.3 寸")
             case .ninebot: return CWL("九号 5 寸")
@@ -1155,7 +1157,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.updateZxMotoStatus(message)
         }
         receiver.onCarLifeState = { [weak self] message in
-            guard let self, self.running, self.outputMode == .carLife else { return }
+            guard let self, self.running, self.outputMode == .carLife || self.outputMode == .carLifeUSB else { return }
             self.updateCarLifeStatus(message)
         }
         receiver.onBrowserDisplay = { [weak self] display, viewerID in self?.browserReportedDisplay(display, viewerID: viewerID) }
@@ -1640,7 +1642,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         tailingCard.isHidden = !showsLocalOutput || outputMode != .tailing
         if !running { updateTailingStatus(CWL("等待启动 CarPlay · 仪表 IP：{1}", [String(describing: tailingAddressField.text ?? "192.168.1.1")])) }
-        carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
+        carLifeCard.isHidden = !showsLocalOutput || (outputMode != .carLife && outputMode != .carLifeUSB)
         airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
         browserCard.isHidden = outputMode != .browser || !videoOutputSwitch.isOn
         guard outputMode == .browser, videoOutputSwitch.isOn else { return }
@@ -1746,9 +1748,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.zxmotoAddress = address.isEmpty ? outputMode.zxmotoPresetAddress : address
             config.zxmotoPort = UInt16(zxmotoPortField.text ?? "") ?? 11111
         }
-        config.carLifeEnabled = outputMode == .carLife
+        config.carLifeEnabled = outputMode == .carLife || outputMode == .carLifeUSB
+        config.carLifeUSBMode = outputMode == .carLifeUSB
         let carLifeAddress = (carLifeAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
-        config.carLifeAddress = !config.carLifeEnabled || carLifeAddress.isEmpty ? nil : carLifeAddress
+        config.carLifeAddress = !config.carLifeEnabled || config.carLifeUSBMode || carLifeAddress.isEmpty ? nil : carLifeAddress
     }
     @objc private func toggleSettings() { revealSettings() }
     @objc private func driveChanged() {
@@ -4095,6 +4098,7 @@ extension ReceiverViewController {
         switch outputMode {
         case .browser: return browserOutputSections()
         case .carLife: return carLifeOutputSections()
+        case .carLifeUSB: return carLifeUSBOutputSections()
         case .airPlay: return airPlayOutputSections()
         case .tailing: return tailingOutputSections()
         case .zxmoto820r:
@@ -4410,6 +4414,14 @@ extension ReceiverViewController {
                 .field(CWL("车机 IP 地址"), carLifeAddressField, placeholder: CWL("留空自动发现"))
             ]),
             SettingsSection(CWL("连接状态"), footer: CWL("CarLife 传输画面和触控，声音走 iPhone 与车机的蓝牙。"), [.note(carLifeStatus)])
+        ]
+    }
+
+    private func carLifeUSBOutputSections() -> [SettingsSection] {
+        [
+            SettingsSection("CarLife (USB)", footer: "使用百度 CarLife 官方 6 通道标准协议（端口 7240/8240/9240/9241/9242/9340，iOS 标准设备信息与 425986/425987/425988 触控）。使用前请先彻底退出官方百度 CarLife+，避免端口占用。", [
+                .note(carLifeStatus)
+            ])
         ]
     }
 

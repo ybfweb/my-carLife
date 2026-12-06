@@ -16,7 +16,10 @@ import Darwin
 /// connects in. Video is H.264 Annex-B on channel 2. CarLife carries no audio: sound stays on the
 /// iPhone and reaches the car over its Bluetooth link.
 final class CarLifeOutput {
+    enum TransportMode { case wireless, usb }
+
     static let ports: [UInt16] = [7240, 8240, 9240, 9241, 9242, 9340, 9440]
+    static let usbPorts: [UInt16] = [7240, 8240, 9240, 9241, 9242, 9340]
     static let discoveryPort: UInt16 = 7999
 
     private let queue = DispatchQueue(label: "CarWithin.carlife", qos: .userInitiated)
@@ -24,6 +27,7 @@ final class CarLifeOutput {
     private var session: Session?
     private var generation = UUID()
     private var running = false
+    private var transportMode: TransportMode = .wireless
     private var targetAddress: String?
     private var videoWidth = 1280, videoHeight = 720, maxFPS = 30
     private var parameters = VideoParameterSets(codec: .h264)
@@ -42,35 +46,49 @@ final class CarLifeOutput {
     var onControl: ((CarPlayControl) -> Void)?
     var onKeyframeRequest: ((String) -> Void)?
 
-    func start(targetAddress: String?, width: Int, height: Int, fps: Int) {
+    func start(targetAddress: String?, width: Int, height: Int, fps: Int, mode: TransportMode = .wireless) {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
             self.running = true
-            self.targetAddress = targetAddress.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            self.transportMode = mode
+            self.targetAddress = mode == .usb ? nil : targetAddress.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
             self.videoWidth = width; self.videoHeight = height; self.maxFPS = max(1, min(60, fps))
             let run = self.generation
+            let activePorts = mode == .usb ? Self.usbPorts : Self.ports
             self.usbProbe.onLog = { [weak self] in self?.log($0) }
-            self.usbProbe.start(carLifePort: Self.ports[0])
-            self.listenForDiscoveryQueries()
-            for (index, port) in Self.ports.enumerated() { self.listen(port: port, channel: index + 1, run: run) }
+            self.usbProbe.start(carLifePort: activePorts[0])
+            if mode == .wireless {
+                self.listenForDiscoveryQueries()
+            } else {
+                self.log("CarLife USB：已启用百度官方 6 通道标准协议（端口 7240/8240/9240/9241/9242/9340）")
+            }
+            for (index, port) in activePorts.enumerated() { self.listen(port: port, channel: index + 1, run: run) }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now() + 0.2, repeating: 1)
             var ticks = 0
             timer.setEventHandler { [weak self] in
                 guard let self, self.generation == run else { return }
-                self.receiveDiscoveryQueries()
+                if mode == .wireless { self.receiveDiscoveryQueries() }
                 self.session?.tick()
                 self.checkSession()
                 if ticks == 15, self.session == nil {
-                    self.log("CarLife: no TCP callback after 15 s; UDP 8999 ready replies: \(self.queryReplies). Verify receiver CarLife mode and hotspot connection.")
+                    if mode == .usb {
+                        self.log("CarLife USB：15 秒内未收到 USB 车机连接（请确认数据线已连接并退出官方百度 CarLife+）")
+                    } else {
+                        self.log("CarLife: no TCP callback after 15 s; UDP 8999 ready replies: \(self.queryReplies). Verify receiver CarLife mode and hotspot connection.")
+                    }
                 }
                 // Announce every 2 s until a head unit has authenticated.
-                if ticks % 2 == 0, self.session?.authenticated != true { self.discover() }
+                if mode == .wireless, ticks % 2 == 0, self.session?.authenticated != true { self.discover() }
                 ticks += 1
             }
             timer.resume(); self.timer = timer
-            self.state(CWL("CarLife：正在等待车机连接（端口 {1}）", [String(describing: Self.ports[0])]))
+            if mode == .usb {
+                self.state(CWL("CarLife (USB)：正在等待车机连接（端口 {1}）", [String(describing: activePorts[0])]))
+            } else {
+                self.state(CWL("CarLife：正在等待车机连接（端口 {1}）", [String(describing: activePorts[0])]))
+            }
         }
     }
 
@@ -134,7 +152,8 @@ final class CarLifeOutput {
     }
 
     private func makeSession(peer: String) -> Session {
-        let session = Session(peer: peer, width: videoWidth, height: videoHeight, maxFPS: maxFPS)
+        let session = Session(peer: peer, width: videoWidth, height: videoHeight, maxFPS: maxFPS,
+                              usbStandard: transportMode == .usb)
         session.log = { [weak self] in self?.log("CarLife \($0)") }
         session.onState = { [weak self] in self?.state($0) }
         session.onTouches = { [weak self] in self?.onTouches?($0) }
@@ -595,10 +614,14 @@ private final class CarLifeCrypto {
 private final class Session {
     /// 3.x receivers (protocol 1) neither challenge nor accept parameter sets on every keyframe.
     private enum Profile { case legacy, current
-        init?(major: Int64) { switch major { case 1: self = .legacy; case 3, 4: self = .current; default: return nil } }
+        init?(major: Int64) { switch major { case 1, 2: self = .legacy; case 3, 4: self = .current; default: return nil } }
     }
-    // Device information the auth hash is computed over; kept equal to the OpenXPlay relay.
-    private static let brand = "OpenXPlay", model = "Relay", sdk = "1"
+    // Device information the auth hash is computed over.
+    private let usbStandard: Bool
+    private var deviceOS: String { usbStandard ? "iOS" : "Android" }
+    private var brand: String { usbStandard ? "iOS" : "OpenXPlay" }
+    private var model: String { usbStandard ? "iPhone15,2" : "Relay" }
+    private var sdk: String { usbStandard ? "27.2.1" : "1" }
 
     let peer: String
     private(set) var active = true
@@ -630,8 +653,9 @@ private final class Session {
     var onControl: ((CarPlayControl) -> Void)?
     var onKeyframeRequest: ((String) -> Void)?
 
-    init(peer: String, width: Int, height: Int, maxFPS: Int) {
+    init(peer: String, width: Int, height: Int, maxFPS: Int, usbStandard: Bool = false) {
         self.peer = peer; self.width = width; self.height = height; self.maxFPS = maxFPS; fps = maxFPS
+        self.usbStandard = usbStandard
     }
 
     func attach(_ link: Link) {
@@ -661,12 +685,17 @@ private final class Session {
             log?(CWL("协议版本 {1}.{2}，{3}", [String(describing: major), String(describing: payload.number(2) ?? 0), String(describing: selected == .legacy ? CWL("3.x 车机") : CWL("4.x 车机"))]))
             send(1, 65538, CarLifeProtoWriter().number(1, 1).number(2, major).data)
             onState?(CWL("CarLife：车机 {1} 已连接，正在认证", [String(describing: peer)]))
+            if usbStandard {
+                // Official Baidu CarLife iOS immediately reports MD_INFO (65540) + FOREGROUND (65563) after version match.
+                sendDevice()
+                send(1, 65563)
+            }
         case 98343, 98307:
             sendDevice()
         case 98376:
             try require(deviceSent, "unexpected_phase")
             guard let challenge = try proto().text(1) else { throw CarLifeError.protocolViolation("malformed_protobuf") }
-            let answer = try CarLifeCrypto.authenticate(brand: Self.brand, model: Self.model, sdk: Self.sdk, challenge: challenge)
+            let answer = try CarLifeCrypto.authenticate(brand: brand, model: model, sdk: sdk, challenge: challenge)
             send(1, 65609, CarLifeProtoWriter().text(1, answer).data)
             authAnswered = true
         case 98378:
@@ -727,6 +756,11 @@ private final class Session {
             guard authenticated else { break }
             do { try touch(message.payload, raw: message.id == 425998) }
             catch { log?(CWL("忽略无效触控数据")) }
+        case 425986, 425987, 425988:
+            // Official Baidu CarLife standard touch messages: 425986=DOWN, 425987=UP, 425988=MOVE, payload={1:x, 2:y}.
+            guard authenticated else { break }
+            do { try standardTouch(message.payload, messageID: message.id) }
+            catch { log?(CWL("忽略无效触控数据")) }
         case 425992:
             guard authenticated, let code = try? proto().number(1), let control = Self.control(forKey: code) else { break }
             onControl?(control)
@@ -743,8 +777,19 @@ private final class Session {
 
     private func sendDevice() {
         guard !deviceSent else { return }
-        send(1, 65540, CarLifeProtoWriter().text(1, "Android").text(4, Self.brand).text(14, Self.model)
-            .text(20, Self.sdk).text(24, "4.0.0").data)
+        if usbStandard {
+            send(1, 65540, CarLifeProtoWriter()
+                .text(1, deviceOS)
+                .text(4, brand)
+                .text(7, "iPhone")
+                .text(14, model)
+                .text(20, sdk)
+                .text(22, "TempMDToken123")
+                .data)
+        } else {
+            send(1, 65540, CarLifeProtoWriter().text(1, deviceOS).text(4, brand).text(14, model)
+                .text(20, sdk).text(24, "4.0.0").data)
+        }
         deviceSent = true
     }
 
@@ -875,6 +920,28 @@ private final class Session {
             touches = valid.filter { seen.insert($0.id).inserted }.map(point)
         }
         onTouches?(touches)
+    }
+
+    private func standardTouch(_ payload: Data, messageID: Int) throws {
+        let proto = try CarLifeProto(parsing: payload)
+        guard let x = proto.number(1), let y = proto.number(2) else {
+            throw CarLifeError.protocolViolation("invalid_touch")
+        }
+        let point = TouchPoint(id: 0,
+                               x: min(max(Double(x) / Double(max(width, 1)), 0), 1),
+                               y: min(max(Double(y) / Double(max(height, 1)), 0), 1))
+        switch messageID {
+        case 425987: // UP
+            if !touches.isEmpty {
+                touches = [point]
+                onTouches?(touches)
+            }
+            touches.removeAll()
+            onTouches?([])
+        default: // 425986 DOWN, 425988 MOVE
+            touches = [point]
+            onTouches?(touches)
+        }
     }
 
     private func releaseTouches() {

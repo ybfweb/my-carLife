@@ -331,7 +331,8 @@ final class NativeReceiver {
                 self.carLife.onControl = { [weak self] in self?.press($0) }
                 self.carLife.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
                 self.carLife.start(targetAddress: configuration.carLifeAddress, width: configuration.width,
-                                   height: configuration.height, fps: configuration.maxFPS)
+                                   height: configuration.height, fps: configuration.maxFPS,
+                                   mode: configuration.carLifeUSBMode ? .usb : .wireless)
             }
             if let address = configuration.carLinkRelayAddress {
                 self.carLink.onState = { [weak self] status in

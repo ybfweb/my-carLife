@@ -24,6 +24,8 @@ struct ReceiverConfiguration {
     let deviceID: String
     /// Experimental CarLife output to a head unit; needs H.264 at or below 1920×1080.
     var carLifeEnabled = false
+    /// When true, uses official Baidu CarLife 6-port USB standard protocol (iOS MD_INFO + 425986/425987/425988 touch).
+    var carLifeUSBMode = false
     /// Head unit IPv4 for CarLife discovery; nil sweeps the local network.
     var carLifeAddress: String?
     var zeehoAddress: String?
